@@ -32,6 +32,7 @@ audit-high*.txt
 
 # Local runtime artifacts from diagnostics, smoke tests, and generated exports.
 /artifacts/
+/debug.log
 .control-tower-*.log
 .local-app-*.log
 output/

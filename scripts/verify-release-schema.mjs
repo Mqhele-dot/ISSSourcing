@@ -8,6 +8,12 @@ try {
   const requirements = [
     ["procurement_invoice_approval_evidence","source_hash","savings_invoice_evidence_immutable"],
     ["procurement_invoice_document_facts","invoice_hash","savings_invoice_document_facts_immutable"],
+    ["receipt_value_evidence","savings_unit_id","freeze_savings_receipt_unit"],
+    ["procurement_savings_claims","proposal","savings_claim_immutable"],
+    ["procurement_savings_claim_decisions","kind","savings_claim_decision_immutable"],
+    ["procurement_savings_cases","baseline_revision_id","savings_case_immutable"],
+    ["procurement_savings_runs","manifest","savings_run_immutable"],
+    ["procurement_savings_run_rows","evidence","savings_run_rows_immutable"],
     ["procurement_savings_baseline_approvals","source_evidence","savings_baseline_approval_immutable"],
     ["procurement_savings_baseline_revisions","unit_price","savings_baseline_revision_immutable"],
     ["sod_conflict_rules","enforcement_mode","immutable_governance_evidence"],

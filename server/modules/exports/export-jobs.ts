@@ -78,8 +78,8 @@ function mapExportJobRow(row: any): ExportJobRow {
   };
 }
 
-export async function createExportJob(input: CreateExportJobInput): Promise<ExportJobRow> {
-  const result = await pool.query(
+export async function createExportJob(input: CreateExportJobInput,database:Pick<typeof pool,"query">=pool): Promise<ExportJobRow> {
+  const result = await database.query(
     `
       INSERT INTO export_jobs (
         organization_id,
@@ -196,7 +196,7 @@ export async function markExportJobSucceeded(input: {
   fileSize: number;
   mimeType: string;
   rowCount: number;
-}): Promise<void> {
+},database:Pick<typeof pool,"query">=pool): Promise<void> {
   const downloadToken = randomBytes(24).toString("hex");
   const tokenTtlMinutes = Math.min(appEnv.exportDownloadTokenTtlMinutes, 55);
   const tokenExpiry = new Date(Date.now() + tokenTtlMinutes * 60_000);
@@ -205,7 +205,7 @@ export async function markExportJobSucceeded(input: {
     await publishSupplierExport(pool,{...input,root:exportsDir,policyVersion:input.supplierPolicyVersion??null,downloadToken,tokenExpiry,retentionExpiry});
     return;
   }
-  await pool.query(
+  await database.query(
     `
       UPDATE export_jobs
       SET status = 'succeeded',

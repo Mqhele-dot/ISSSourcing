@@ -8,6 +8,7 @@ import {appendAuditEventWithClient} from "../../services/audit-chain-client";
 import {recordGovernanceNotification} from "../../services/notification-emitter";
 import {governanceActor,governanceTransaction,governanceRetry,governanceHash,GovernanceError} from "../rbac/governance-context";
 import {paymentPolicyRoleMatches} from "./payment-risk";
+import {verifySavingsMatch} from "./verify-savings-match";
 
 /** An observation is not eligibility. Existing match rows do not bind their
  * result to a source revision, and invoice lines do not declare invoice UOM.
@@ -35,11 +36,14 @@ export async function approveInvoiceWithSavingsProof(id:number,user:number,conte
    if(!paymentPolicyRoleMatches(step.progress.nextPolicy?.approverRole,actor.role,actor.customRoleId))throw new GovernanceError("APPROVER_ROLE_REQUIRED","The current invoice approval level must explicitly authorize your role.",403);
    const match=(await c.query("SELECT * FROM ap_invoice_match_results WHERE organization_id=$1 AND invoice_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE",[org,id])).rows[0];
    if(!match||!["MATCHED","MATCHED_WITH_TOLERANCE","WAIVED"].includes(match.status))throw new GovernanceError("INVOICE_MATCH_REQUIRED","Resolve invoice matching before approval. A stale or missing match cannot be silently treated as successful.");
-   const po=(await c.query("SELECT id,supplier_id,currency_code,revision_number FROM purchase_orders WHERE organization_id=$1 AND id=$2 FOR SHARE",[org,source.purchase_order_id])).rows[0];
+   const po=(await c.query("SELECT id,supplier_id,currency_code,revision_number FROM purchase_orders WHERE organization_id=$1 AND id=$2 FOR UPDATE",[org,source.purchase_order_id])).rows[0];
    if(!po||po.supplier_id!==source.supplier_id||po.id!==match.purchase_order_id)throw new GovernanceError("INVOICE_SOURCE_UNAVAILABLE","Review the invoice supplier, purchase order and matching references in this organization.");
    const approval=(await c.query("INSERT INTO approval_history(organization_id,entity_type,entity_id,action,performed_by,level,previous_status,new_status,comment) VALUES($1,'invoice',$2,'approved',$3,$4,'PENDING_APPROVAL',$5,$6) RETURNING id",[org,id,user,step.level,step.isFinal?"APPROVED":"PENDING_APPROVAL",context.comment??null])).rows[0];
    let proofId:string|null=null;
+   let coverage="unverified",resultExclusions=invoiceSavingsExclusions;
    if(step.isFinal){
+    const verified=await verifySavingsMatch(c,org,id,po.id,match);
+    coverage=verified.lines.length?"verified":"unverified";
     await c.query("SELECT set_config('app.ap_reporting_actor',$1,true)",[String(user)]);
     await c.query("UPDATE invoices SET status='APPROVED',updated_at=clock_timestamp() WHERE organization_id=$1 AND id=$2",[org,id]);
     // Parent is locked; the canonical line trigger takes that same lock for all writes.
@@ -51,9 +55,9 @@ export async function approveInvoiceWithSavingsProof(id:number,user:number,conte
       WHERE x.invoice_id=$2 ORDER BY x.id FOR SHARE OF x`,[org,id,po.id])).rows;
     const header=(await c.query(`SELECT id,supplier_id,purchase_order_id,currency_code,issue_date::text,governance_revision,
       subtotal::numeric::text,tax::numeric::text,discount::numeric::text,total::numeric::text FROM invoices WHERE organization_id=$1 AND id=$2`,[org,id])).rows[0];
-    const snapshot={version:"invoice-approval-observation-v1",invoice:header,lines,recordedMatch:match,purchaseOrder:po,approval:{historyId:approval.id,actorId:user,level:step.level,policyVersions:step.progress.applicablePolicyVersions},precisionNotice:"Legacy REAL amounts retain stored precision only. No historical unit or net-price allocation has been reconstructed."};
-    const exclusions=[...invoiceSavingsExclusions,...(!lines.length?["invoice_lines_missing"]:[])];
-    proofId=(await c.query("INSERT INTO procurement_invoice_approval_evidence(organization_id,invoice_id,approval_history_id,actor_user_id,source_revision,command_key,source_hash,source_evidence,coverage_state,exclusions) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'unverified',$9::jsonb) RETURNING id",[org,id,approval.id,user,header.governance_revision,context.idempotencyKey,governanceHash(snapshot),JSON.stringify(snapshot),JSON.stringify(exclusions)])).rows[0].id;
+    const snapshot={version:"invoice-approval-observation-v1",invoice:header,lines,verified,recordedMatch:match,purchaseOrder:po,approval:{historyId:approval.id,actorId:user,level:step.level,policyVersions:step.progress.applicablePolicyVersions},precisionNotice:"Legacy REAL amounts retain stored precision only. No historical unit or net-price allocation has been reconstructed."};
+    resultExclusions=[...(!verified.lines.length?invoiceSavingsExclusions:[]),...(verified.exclusion?[verified.exclusion]:[]),...(!lines.length?["invoice_lines_missing"]:[])];
+    proofId=(await c.query("INSERT INTO procurement_invoice_approval_evidence(organization_id,invoice_id,approval_history_id,actor_user_id,source_revision,command_key,source_hash,source_evidence,coverage_state,exclusions) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb) RETURNING id",[org,id,approval.id,user,header.governance_revision,context.idempotencyKey,governanceHash(snapshot),JSON.stringify(snapshot),coverage,JSON.stringify(resultExclusions)])).rows[0].id;
     const result=(await drizzle(c).select().from(invoices).where(and(eq(invoices.organizationId,org),eq(invoices.id,id))))[0];
     await onFinal(c,result);
     await recordGovernanceNotification(c,org,{entityType:"invoice_approval",entityId:id,transitionKey:`invoice-approval:${org}:${proofId}`,title:"Invoice approval source captured",body:"Review the captured facts and remaining evidence gaps. This is not a realized-savings claim or proof of bank settlement.",targetPath:`/analytics/savings?invoiceId=${id}`});
@@ -61,7 +65,7 @@ export async function approveInvoiceWithSavingsProof(id:number,user:number,conte
    const events=(await c.query("SELECT id::text,invoice_id FROM ap_balance_events WHERE organization_id=$1 AND invoice_id=$2 AND source_transaction_id=txid_current() ORDER BY id",[org,id])).rows;
    await appendAuditEventWithClient(c,{organizationId:org,actor:{userId:user},action:"AP_INVOICE_APPROVED",resourceType:"invoice",resourceId:id,before:{status:"PENDING_APPROVAL"},after:{status:step.isFinal?"APPROVED":"PENDING_APPROVAL",level:step.level,final:step.isFinal},details:{approvalHistoryId:approval.id,savingsSourceEvidenceId:proofId,balanceEvents:events,policyVersions:step.progress.applicablePolicyVersions},reason:context.comment,requestId:t.correlationId});
    const result=(await drizzle(c).select().from(invoices).where(and(eq(invoices.organizationId,org),eq(invoices.id,id))))[0];
-   return {...result,savingsSourceEvidence:proofId?{id:proofId,state:"unverified",exclusions:invoiceSavingsExclusions}:null};
+   return {...result,savingsSourceEvidence:proofId?{id:proofId,state:coverage,exclusions:resultExclusions}:null};
   });
  });}catch(e){
   if(e instanceof GovernanceError)throw e;

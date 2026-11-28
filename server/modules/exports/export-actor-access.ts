@@ -16,6 +16,13 @@ export async function assertExportActorAccess(database:Pick<Pool,'query'>,input:
   const membership=await database.query(`SELECT m.id,m.application_role::text AS application_role,u.warehouse_id FROM organization_members m JOIN users u ON u.id=m.user_id AND u.active=true JOIN organizations o ON o.id=m.organization_id AND o.active=true WHERE m.organization_id=$1 AND m.user_id=$2 AND m.active=true AND m.status='active'${lock?' FOR SHARE OF m,u,o':''}`,[organizationId,userId]);
   if(membership.rowCount!==1)throw new ExportActorAccessError('EXPORT_MEMBERSHIP_DENIED','The requesting user no longer has active organization access.');
   const actor=membership.rows[0],role=String(actor.application_role),customRoleId=role==='custom'?await queryUserCustomRoleId(database,organizationId,userId,lock):null;
+  if(dataset==="procurement_savings"){
+    const runId=input.filters?.runId;
+    if(actor.warehouse_id!==null||typeof runId!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runId)||
+      !(await database.query("SELECT 1 FROM procurement_savings_runs WHERE organization_id=$1 AND id=$2",[organizationId,runId])).rowCount){
+      throw new ExportActorAccessError('EXPORT_SOURCE_DENIED','The saved savings observation is unavailable within your current scope.');
+    }
+  }
   let cube=false;const requiredResources=[...resources];
   if(dataset==='financial_measure'&&typeof input.filters?.runId==='string'){
     const id=input.filters.runId;

@@ -34,8 +34,7 @@ export function reconcileSavingsInvoiceFacts(input: SavingsInvoiceFacts) {
   }
 }
 
-export async function recordSavingsInvoiceFacts(c: PoolClient, org: number, invoiceId: number, actor: number, input: SavingsInvoiceFacts) {
-  reconcileSavingsInvoiceFacts(input);
+export async function readSavingsFactsSnapshot(c: PoolClient, org: number, invoiceId: number, input: SavingsInvoiceFacts) {
   const invoice = (await c.query(`SELECT id, governance_revision, status, currency_code, supplier_id, purchase_order_id, issue_date::text,
       subtotal::text, discount::text, tax::text, total::text,
       (subtotal=$3::numeric::real AND discount=$4::numeric::real AND tax=$5::numeric::real AND total=$6::numeric::real) AS totals_agree
@@ -43,9 +42,6 @@ export async function recordSavingsInvoiceFacts(c: PoolClient, org: number, invo
     org, invoiceId, input.grossBeforeDiscount, input.discountAmount, input.taxAmount, input.payableAmount,
   ])).rows[0];
   if (!invoice) throw new GovernanceError("INVOICE_NOT_FOUND", "Invoice unavailable in this organization.", 404);
-  if (invoice.status !== "DRAFT" || invoice.governance_revision !== input.expectedRevision) {
-    throw new GovernanceError("INVOICE_VERSION_CHANGED", "Refresh the draft invoice before recording its document facts.");
-  }
   if (invoice.currency_code !== input.currencyCode || invoice.totals_agree !== true) {
     throw invalid("The original document currency and totals must agree with the current invoice.");
   }
@@ -65,6 +61,15 @@ export async function recordSavingsInvoiceFacts(c: PoolClient, org: number, invo
   if (lines.length !== input.lines.length || lines.some(line => line.line_agrees !== true)) {
     throw invalid("Supply facts for every current invoice line, with an active organization unit and matching booked amounts.");
   }
+  return {invoice, lines, hash: governanceHash({invoice:{...invoice,status:"DRAFT",governance_revision:input.expectedRevision},lines})};
+}
+
+export async function recordSavingsInvoiceFacts(c: PoolClient, org: number, invoiceId: number, actor: number, input: SavingsInvoiceFacts) {
+  reconcileSavingsInvoiceFacts(input);
+  const {invoice,hash}=await readSavingsFactsSnapshot(c,org,invoiceId,input);
+  if (invoice.status !== "DRAFT" || invoice.governance_revision !== input.expectedRevision) {
+    throw new GovernanceError("INVOICE_VERSION_CHANGED", "Refresh the draft invoice before recording its document facts.");
+  }
   const document = (await c.query<EvidenceRow>(`${documentProofsSql}
     SELECT ${documentColumnsSql} FROM documents d LEFT JOIN proofs p ON p.resource_id=d.id
     WHERE d.organization_id=$1 AND d.id=$2 AND d.entity_type='invoice' AND d.entity_id=$3
@@ -76,11 +81,10 @@ export async function recordSavingsInvoiceFacts(c: PoolClient, org: number, invo
   } catch {
     throw invalid("The original invoice file could not be verified. No facts were recorded.");
   }
-  const invoiceHash = governanceHash({ invoice, lines });
   const result = await c.query(`INSERT INTO procurement_invoice_document_facts
       (organization_id, invoice_id, invoice_revision, document_id, document_version, document_hash, invoice_hash, facts, actor_user_id)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) RETURNING id, recorded_at`, [
-    org, invoiceId, input.expectedRevision, document.id, document.version, document.proofHash, invoiceHash,
+    org, invoiceId, input.expectedRevision, document.id, document.version, document.proofHash, hash,
     JSON.stringify({ ...input, lines: [...input.lines].sort((a, b) => a.invoiceLineId - b.invoiceLineId) }), actor,
   ]);
   return { ...result.rows[0], state: "transcribed", eligibleForSavings: false };

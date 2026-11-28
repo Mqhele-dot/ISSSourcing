@@ -1,6 +1,6 @@
 import { addReportingDecimals, formatReportingDecimal, parseReportingDecimal } from "../../lib/exact-reporting-decimal";
 
-type Manifest = {
+export type SavingsRunManifest = {
   observationId: string;
   cutoff: string;
   evidenceHash: string;
@@ -11,7 +11,7 @@ type Manifest = {
   rowCount: number;
   excludedCount: number;
 };
-type FrozenRow = {
+export type SavedSavingsRow = {
   ordinal: number;
   eventId: string;
   invoiceLineId: string;
@@ -41,7 +41,7 @@ const csvLine = (cells: string[]) => cells.join(",") + "\r\n";
 /** Snapshot-only serializer. The future export adapter must scope and read the
  * immutable rows with keyset pagination, recheck rights and publish only after
  * this stream ends successfully. This function never queries or recalculates FX. */
-export async function* streamSavedSavingsCsv(saved: Manifest, rows: AsyncIterable<FrozenRow>) {
+export async function* streamSavedSavingsCsv(saved: SavingsRunManifest, rows: AsyncIterable<SavedSavingsRow>) {
   if (![saved.rowCount, saved.excludedCount, saved.decimalPlaces].every(n => Number.isSafeInteger(n) && n >= 0) ||
       saved.decimalPlaces > 12 || (saved.amount === null && saved.rowCount !== 0)) {
     throw new Error("Invalid saved savings manifest");

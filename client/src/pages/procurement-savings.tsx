@@ -6,6 +6,7 @@ import {requestJson,errorMessageWithRequestId} from "@/lib/queryClient";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {SavingsInvoiceSource} from "./savings-invoice-source";
+import {SavingsClaimsPanel} from "./savings-claims-panel";
 import {savingsBaselineNotice,type SavingsBaselineConfig} from "@shared/procurement-savings";
 const root="/api/v2/analytics/savings";
 type Choice={id:number;label:string;unit_id:number|null};
@@ -42,6 +43,8 @@ export default function ProcurementSavingsPage(){
  if(!allowed)return <p role="alert">Current Finance, reporting, purchasing, supplier, inventory, Master Data and document read access is required.</p>;
  return <main className="mx-auto max-w-6xl space-y-4 p-4"><h1 className="text-2xl font-semibold">Procurement Savings</h1><p>{savingsBaselineNotice}</p><p>Baseline review is available here. Realized savings, avoidance and other benefits are not interchangeable. No savings claim is recorded by approving a baseline.</p><a className="underline" href="/analytics/spend-cube">Open Spend Cube</a>
    {p.hasPermission("invoices","read")?<SavingsInvoiceSource actor={actor}/>:<p>Invoice source facts also require current invoice read access.</p>}
+   {p.hasPermission("invoices","read")&&<SavingsClaimsPanel key={actor} actor={actor} enabled={context.data?.enabled===true}
+    canExport={p.hasPermission("reports","export")} cases={(baselines.data?.items??[]).filter(c=>c.active)}/>}
  {context.isLoading?<p role="status">Checking savings configuration…</p>:context.isError?<p role="alert">{errorMessageWithRequestId(context.error)} <Button onClick={()=>context.refetch()}>Retry configuration</Button></p>:!context.data?.enabled?<p role="status">New savings changes are disabled pending release approval. Authorized published history remains readable.</p>:null}
  {context.data?.enabled&&(context.data.canSubmit||Boolean(target&&canAmend))?<form className="grid gap-3 rounded border p-3 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();send(root+"/baselines",{code,name,config,reason,...target});}}><h2 className="font-semibold sm:col-span-2">{target?`Amend baseline ${target.policyId}, version ${target.expectedVersion}`:"Propose a baseline for Finance review"}</h2>
  <label>Baseline code<Input aria-label="Baseline code" value={code} maxLength={80} required onChange={e=>setCode(e.target.value)}/></label><label>Baseline name<Input aria-label="Baseline name" value={name} maxLength={200} required onChange={e=>setName(e.target.value)}/></label>

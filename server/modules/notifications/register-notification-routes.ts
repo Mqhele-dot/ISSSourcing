@@ -66,11 +66,14 @@ export function registerNotificationRoutes(app: Express, auth: AuthBundle): void
       const {rows:[schema]}=await client.query(`SELECT to_regclass('public.diagnostic_persistent_findings') IS NOT NULL AS diagnostics,
         to_regclass('public.contract_obligation_versions') IS NOT NULL AS obligations,
         to_regclass('public.sod_conflict_findings') IS NOT NULL AS sod,to_regclass('public.payment_risk_assessments') IS NOT NULL AS risk,
-        to_regclass('public.procurement_savings_baseline_revisions') IS NOT NULL AS savings`);
+        to_regclass('public.procurement_savings_baseline_revisions') IS NOT NULL AS savings,
+        to_regclass('public.procurement_savings_claims') IS NOT NULL AS savings_claims`);
       const canReadSod=schema.sod&&(entityTypes===null||entityTypes.includes("sod_conflict"));
       const canReadPaymentRisk=schema.risk&&(entityTypes===null||entityTypes.includes("payment_risk"));
       const diagnosticStorage=schema.diagnostics===true;
       const canReviewSavings=schema.savings&&await canReadSavings(client,org);
+      const savingsClaimAccess=schema.savings_claims&&canReviewSavings?await documentAccess(client,getTenantContext(),false):null;
+      const canReviewClaims=!!savingsClaimAccess&&await savingsClaimAccess.can("invoices")&&await savingsClaimAccess.can("finance","approve");
       let canReadObligations=false;
       if(schema.obligations && (entityTypes===null || entityTypes.includes("contract"))) {
         try { canReadObligations=await (await documentAccess(client,getTenantContext(),false)).can("purchases"); }
@@ -148,7 +151,15 @@ export function registerNotificationRoutes(app: Express, auth: AuthBundle): void
          coalesce(r.decided_at,r.created_at)::timestamp,1,NULL::text,CASE WHEN r.status IN ('applied','rejected') THEN 'completed' ELSE 'open' END
          FROM mdm_change_requests r WHERE r.organization_id=$1 AND r.domain='procurement-policies'
          AND coalesce(r.proposed_patch->>'policyType',r.proposed_patch->>'policy_type')='savings_baseline'
-         AND EXISTS(SELECT 1 FROM organization_settings s WHERE s.organization_id=$1 AND s.feature_flags->>'procurement_savings'='true')`:""})`;
+         AND EXISTS(SELECT 1 FROM organization_settings s WHERE s.organization_id=$1 AND s.feature_flags->>'procurement_savings'='true')`:""}
+        ${canReviewClaims?`UNION ALL SELECT 'savings-claim:'||s.id,'Savings claim awaiting Finance validation',
+         'Review the verified invoice, baseline and savings calculation. This claim requires an independent reviewer.',
+         'savings_claim','savings_claim',NULL::integer,('/analytics/savings?claimId='||s.id),'normal',NULL::timestamp,NULL::timestamp,NULL::timestamp,
+         coalesce(d.recorded_at,s.created_at)::timestamp,1,NULL::text,CASE WHEN d.recorded_at IS NULL THEN 'open' ELSE 'completed' END
+         FROM procurement_savings_claims s LEFT JOIN LATERAL (SELECT max(recorded_at) AS recorded_at FROM procurement_savings_claim_decisions x
+          WHERE x.organization_id=s.organization_id AND x.claim_id=s.id) d ON true
+         WHERE s.organization_id=$1 AND $2 NOT IN(s.claimant_id,s.invoice_creator_id,s.invoice_approver_id)
+           AND EXISTS(SELECT 1 FROM organization_settings g WHERE g.organization_id=$1 AND g.feature_flags->>'procurement_savings'='true')`:""})`;
       const filter = state === "all" ? "" : ` WHERE state ${state === "active" ? "=" : "<>"} 'open'`;
       const params = [org, userId, entityTypes, canReadInventory];
       const count = await client.query(`${base} SELECT count(*)::int AS total FROM inbox${filter}`, params);

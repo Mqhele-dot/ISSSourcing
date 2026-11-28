@@ -5,6 +5,7 @@ const sources:Record<string,readonly string[]>={
   reorder_requests:["inventory","reorder_requests"],invoices:["finance","invoices"],shipments:["purchases"],
   po_delivery_comparison:["purchases"],activity_logs:["activity_logs"],warehouses:["warehouses"],
   categories:["categories"],stock_movements:["stock_movements"],users:["users"],
+  procurement_savings:["finance","invoices","master_data","purchases","suppliers","inventory","documents"],
 };
 /** Unknown datasets and financial measures fail closed, including prototype keys. */
 export function exportSourceResources(dataset:string,filters:Record<string,unknown>={}):readonly string[]|null{

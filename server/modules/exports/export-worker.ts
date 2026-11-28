@@ -18,6 +18,30 @@ import {streamExportFile} from "./stream-export-file";
 import {assertCurrentExportActor} from "./export-source-access";
 import {createExportRetentionTask} from "./export-retention-task";
 import {expireObservedExportFile} from "./expire-export-file";
+import {openSavingsRunCsv} from "../reports/savings-run-store";
+import {assertExportActorAccess} from "./export-actor-access";
+
+async function frozenSavingsResponse(job:{organizationId:number;filters:Record<string,unknown>}):Promise<Response>{
+  const id=String(job.filters.runId),client=await pool.connect();
+  let handedOff=false;
+  try{
+    const result=await openSavingsRunCsv(client,job.organizationId,id);
+    if(!result)throw new Error("The saved savings observation is unavailable.");
+    let released=false;
+    const release=()=>{if(!released){released=true;client.release();}};
+    const encoder=new TextEncoder();
+    const body=new ReadableStream<Uint8Array>({
+      async pull(controller){
+        try{const next=await result.chunks.next();if(next.done){release();controller.close();}else controller.enqueue(encoder.encode(next.value));}
+        catch(error){release();controller.error(error);}
+      },
+      async cancel(){try{await result.chunks.return();}finally{release();}},
+    });
+    const response=new Response(body,{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename="savings-${id}.csv"`,"x-export-row-count":String(result.rowCount)}});
+    handedOff=true;
+    return response;
+  }finally{if(!handedOff)client.release();}
+}
 
 async function frozenFinancialResponse(job:{organizationId:number;createdBy:number|null;filters:Record<string,unknown>}):Promise<Response> {
   const measure=String(job.filters.measure);
@@ -138,7 +162,7 @@ async function processOneJob(): Promise<void> {
     await assertCurrentExportActor(job.organizationId,Number(job.createdBy),job.dataset,job.filters);
 
     incrementMetric("exports.jobs.running");
-    const response = job.dataset==="financial_measure" ? await frozenFinancialResponse(job) : await fetch(buildExportUrl(job.dataset, job.format, job.filters), {
+    const response = job.dataset==="financial_measure" ? await frozenFinancialResponse(job) : job.dataset==="procurement_savings" ? await frozenSavingsResponse(job) : await fetch(buildExportUrl(job.dataset, job.format, job.filters), {
       method: "GET",
       headers: {
         "X-Internal-Export-Key": appEnv.internalExportToken,
@@ -171,7 +195,7 @@ async function processOneJob(): Promise<void> {
     const fileSize=await streamExportFile({body:response.body,destination:absolutePath,gzip});
     generatedFile=relativePath;
 
-    await markExportJobSucceeded({
+    const publication={
       id: job.id,
       organizationId: job.organizationId,
       dataset: job.dataset,
@@ -181,7 +205,16 @@ async function processOneJob(): Promise<void> {
       fileSize,
       mimeType: packaged.mimeType,
       rowCount: Number.isFinite(rowCount) ? rowCount : 0,
-    });
+    };
+    if(job.dataset==="procurement_savings"){
+      const client=await pool.connect();
+      try{
+        await client.query("BEGIN");
+        await assertExportActorAccess(client,{organizationId:job.organizationId,userId:Number(job.createdBy),dataset:job.dataset,filters:job.filters},true);
+        await markExportJobSucceeded(publication,client);
+        await client.query("COMMIT");
+      }catch(error){await client.query("ROLLBACK");throw error;}finally{client.release();}
+    }else await markExportJobSucceeded(publication);
     generatedFile=null;
     incrementMetric("exports.jobs.succeeded");
   } catch (error) {

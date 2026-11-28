@@ -1,5 +1,9 @@
 # Test matrix
 
+## Build 5 — connected savings claims
+
+The guarded invoice-source spec includes canonical receipt → AP match → invoice approval → hard-savings case and claim → independent Finance review → frozen observation → Export Center worker → download. Audit failure rolls back the claim and retry register; duplicate commands are denied; invoice creator/claimant and approver cannot validate; a real receipt reversal appends a compensating event without changing the older snapshot; warehouse-scoped access denies an already-issued download. Synthetic persisted scale verifies 5,001 claim events, 150.03 USD, bounded tail page and complete CSV. Final affected gate passed **52/52 desktop and 52/52 at 390px** with browser-driven case/claim, Inbox handoff and frozen export, plus unchanged-package production smoke. This does not certify unsupported services or reconstruct historical evidence. See STATUS for exact acceptance evidence.
+
 ## Build 5 — internal proposal and frozen CSV foundation
 
 `npx.cmd --no-install tsx scripts/test-savings-claim-foundation.ts` tests unverified and partial matches, baseline scope/latest versions/withdrawal/expiry and ambiguity, exact signed arithmetic, dated FX provenance and availability, and reviewer independence. An async iterator supplies 5,001 synthetic export rows; replay hashes must be identical, and missing, extra, out-of-order or mismatched-total rows must fail. Formula-like text and signed financial amounts are tested separately. This is not a database scale test or verification of saved claims, the export worker, or permission enforcement.

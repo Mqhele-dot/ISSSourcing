@@ -1,5 +1,6 @@
 import {randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
+import {gunzipSync} from "node:zlib";
 import {test,expect} from "@playwright/test";
 import {pool} from "../server/db";
 import {apiJsonRequest,loginForTests} from "../scripts/test-http";
@@ -7,6 +8,7 @@ import {requireDisposableE2eDatabase,loginAsSeededUser} from "./wave7-helpers";
 import {seedProcurementEvidenceFixture,unwrapData,errorCode} from "../scripts/runtime-fixtures/procurement-line-evidence-fixture";
 let cookie="",checkCookie="",thirdCookie="",admin=0,checker=0,third=0,checkerName="",savedInvoice=0;
 let originalFlags:unknown,policies:Array<{id:number;is_active:boolean}>=[],policy=0;
+let financeName="";
 let fixture:Awaited<ReturnType<typeof seedProcurementEvidenceFixture>>;
 const post=(url:string,body:unknown={},key=randomUUID(),actor=checkCookie)=>apiJsonRequest(url,{method:"POST",cookie:actor,body,headers:{"Idempotency-Key":key}});
 const get=(url:string,actor=checkCookie)=>apiJsonRequest(url,{cookie:actor});
@@ -26,11 +28,153 @@ async function approve(id:number,key=randomUUID(),who=checkCookie){return post(`
 test.beforeAll(async()=>{
  requireDisposableE2eDatabase();expect((await pool.query("SELECT current_database() n")).rows[0].n).toBe(new URL(process.env.TEST_DATABASE_URL!).pathname.slice(1));cookie=(await loginForTests("admin","Admin123!"))!;admin=(await pool.query("SELECT id FROM users WHERE username='admin'")).rows[0].id;
  originalFlags=(await pool.query("SELECT feature_flags FROM organization_settings WHERE organization_id=1")).rows[0].feature_flags;await pool.query("UPDATE organization_settings SET feature_flags=feature_flags||'{\"procurement_savings\":true,\"payment_risk\":false,\"sod\":false}' WHERE organization_id=1");fixture=await seedProcurementEvidenceFixture();
- const a=await actor("source-check"),b=await actor("source-third");checker=a.id;checkerName=a.username;checkCookie=a.cookie;third=b.id;thirdCookie=b.cookie;
+ const a=await actor("source-check"),b=await actor("source-third");checker=a.id;checkerName=a.username;checkCookie=a.cookie;third=b.id;thirdCookie=b.cookie;financeName=b.username;
  policies=(await pool.query("SELECT id,is_active FROM approval_policies WHERE organization_id=1 AND entity_type='invoice'")).rows;await pool.query("UPDATE approval_policies SET is_active=false WHERE organization_id=1 AND entity_type='invoice'");
  policy=(await pool.query("INSERT INTO approval_policies(organization_id,name,entity_type,amount_min,amount_max,approver_role,approval_level,is_active) VALUES(1,'Synthetic savings source policy','invoice',0,1000000,'admin',1,true) RETURNING id")).rows[0].id;
 });
 test.afterAll(async()=>{await pool.query("UPDATE organization_settings SET feature_flags=$1::jsonb WHERE organization_id=1",[JSON.stringify(originalFlags)]);await pool.query("UPDATE approval_policies SET is_active=false WHERE organization_id=1 AND entity_type='invoice'");for(const p of policies)await pool.query("UPDATE approval_policies SET is_active=$2 WHERE organization_id=1 AND id=$1",[p.id,p.is_active]);});
+test("receipt-backed claim, independent Finance inbox review and frozen worker export",async({page,browser})=>{
+ test.setTimeout(120000);
+ const root="/v2/analytics/savings",id=await submitted(1,true),reason="Synthetic acceptance using original evidence";
+ const src=(await pool.query(`SELECT i.purchase_order_id,i.governance_revision,x.id AS line_id,x.purchase_order_item_id
+  FROM invoices i JOIN invoice_items x ON x.invoice_id=i.id WHERE i.organization_id=1 AND i.id=$1`,[id])).rows[0];
+ const warehouse=(await pool.query("SELECT id FROM warehouses WHERE organization_id=1 ORDER BY id LIMIT 1")).rows[0].id;
+ const original=(await pool.query("SELECT currency_code FROM app_settings WHERE organization_id=1")).rows[0].currency_code;
+ const oldPhase=(await pool.query("SELECT phase2_enabled FROM procurement_feature_settings WHERE organization_id=1")).rows[0];
+ await pool.query("INSERT INTO procurement_feature_settings(organization_id,phase2_enabled) VALUES(1,true) ON CONFLICT(organization_id) DO UPDATE SET phase2_enabled=true");
+ await pool.query("UPDATE app_settings SET currency_code='ZAR' WHERE organization_id=1");
+ try{
+  await loginAsSeededUser(page,"admin",admin);
+  async function upload(entityType:string,entityId:number,name:string){
+   const csrf=await (await page.request.get("/api/csrf-token")).json();
+   const r=await page.request.post("/api/documents/upload",{headers:{"X-CSRF-Token":csrf.data?.csrfToken??csrf.csrfToken},
+    multipart:{entityType,entityId:String(entityId),file:{name,mimeType:"text/plain",buffer:Buffer.from("Synthetic baseline or invoice source")}}});
+   expect(r.status(),await r.text()).toBe(201);return await r.json();
+  }
+  const supplierDoc=await upload("supplier",fixture.supplierId,"synthetic-savings-baseline.txt");
+  const submittedBaseline=await post(root+"/baselines",{name:"Receipt backed claim baseline",code:`CLAIM-${randomUUID().slice(0,8)}`,reason,
+   config:{supplierId:fixture.supplierId,itemId:fixture.itemId,unitOfMeasureId:fixture.unitOfMeasureId,documentId:supplierDoc.id,
+    unitPrice:"125.00",currencyCode:"ZAR",effectiveFrom:"2020-01-01",expiresOn:"2040-01-01",rationale:reason}},randomUUID(),cookie);
+  expect(submittedBaseline.status,JSON.stringify(submittedBaseline.json)).toBe(200);
+  const request=unwrapData<{id:number}>(submittedBaseline.json,"baseline").id;
+  const reviewed=await post(`/mdm/change-requests/${request}/approve`,{reason},randomUUID(),checkCookie);expect(reviewed.status,JSON.stringify(reviewed.json)).toBe(200);
+  const applied=await post(`/mdm/change-requests/${request}/apply`,{reason},randomUUID(),checkCookie);expect(applied.status,JSON.stringify(applied.json)).toBe(200);
+  const baselinePolicyId=unwrapData<{revision:{policy_id:number}}>(applied.json,"baseline applied").revision.policy_id;
+  await page.goto("/analytics/savings");
+  const cases=page.getByRole("region",{name:"Savings cases"}),caseTitle="Synthetic receipt savings case";
+  await cases.getByLabel("Savings case title").fill(caseTitle);
+  await cases.getByLabel("Case baseline").selectOption(String(baselinePolicyId));
+  await cases.getByRole("button",{name:"Create savings case"}).click();
+  await expect(cases.getByText(caseTitle+" · Hard savings")).toBeVisible();
+  const doc=await upload("invoice",id,"synthetic-receipt-backed-invoice.txt");
+  const facts=await post(`/v2/ap/invoices/${id}/savings-facts`,{expectedRevision:src.governance_revision,documentId:doc.id,documentVersion:doc.version,
+   grossBeforeDiscount:"100",discountAmount:"0",taxAmount:"15",payableAmount:"115",currencyCode:"ZAR",
+   lines:[{invoiceLineId:src.line_id,unitId:fixture.unitOfMeasureId,quantity:"1",unitPrice:"100",discountAmount:"0",netAmount:"100",taxAmount:"15"}]},randomUUID(),cookie);
+  expect(facts.status,JSON.stringify(facts.json)).toBe(200);
+  const receipt=await post("/ap/receipts",{receiptNumber:randomUUID(),purchaseOrderId:src.purchase_order_id,warehouseId:warehouse,
+    items:[{receiptId:0,purchaseOrderItemId:src.purchase_order_item_id,itemId:fixture.itemId,quantity:1}]},randomUUID(),cookie);
+  expect(receipt.status,JSON.stringify(receipt.json)).toBe(201);
+  const matched=await post(`/ap/invoices/${id}/match`,{taxTolerancePct:15},randomUUID(),cookie);expect(matched.status,JSON.stringify(matched.json)).toBe(200);
+  const submittedInvoice=await post(`/ap/invoices/${id}/submit-approval`,{},randomUUID(),cookie);expect(submittedInvoice.status,JSON.stringify(submittedInvoice.json)).toBe(200);
+  const approved=await approve(id);
+  expect(approved.status,JSON.stringify(approved.json)).toBe(200);
+  expect(unwrapData<{savingsSourceEvidence:{state:string}}>(approved.json,"approval").savingsSourceEvidence.state).toBe("verified");
+  const selection={invoiceId:id,invoiceLineId:src.line_id,baselinePolicyId};
+  await pool.query(`CREATE FUNCTION synthetic_claim_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $b$ BEGIN
+   IF NEW.action='SAVINGS_CLAIM_SUBMITTED' THEN RAISE EXCEPTION 'synthetic claim audit failure'; END IF;RETURN NEW;END $b$;
+   CREATE TRIGGER synthetic_claim_audit_failure BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION synthetic_claim_audit_failure()`);
+  const failedKey=randomUUID();
+  try{
+   expect((await post(root+"/claims",selection,failedKey,cookie)).status).toBe(503);
+   expect((await pool.query("SELECT count(*)::int n FROM procurement_savings_claims WHERE organization_id=1 AND invoice_id=$1",[id])).rows[0].n).toBe(0);
+   expect((await pool.query("SELECT count(*)::int n FROM workflow_idempotency WHERE organization_id=1 AND idempotency_key=$1",[failedKey])).rows[0].n).toBe(0);
+  }finally{await pool.query("DROP TRIGGER synthetic_claim_audit_failure ON audit_logs;DROP FUNCTION synthetic_claim_audit_failure()");}
+  const claimPanel=page.getByRole("region",{name:"Savings claims",exact:true});
+  await claimPanel.getByLabel("Approved baseline case").selectOption(String(baselinePolicyId));
+  await claimPanel.getByLabel("Approved invoice ID").fill(String(id));
+  await claimPanel.getByLabel("Invoice line ID").fill(String(src.line_id));
+  const claimRequest=page.waitForRequest(r=>r.method()==="POST"&&new URL(r.url()).pathname==="/api"+root+"/claims");
+  const claimResponse=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api"+root+"/claims");
+  await claimPanel.getByRole("button",{name:"Submit claim to Finance"}).click();
+  const key=(await claimRequest).headers()["idempotency-key"];expect(key).toBeTruthy();
+  const [fresh,retry]=await Promise.all([claimResponse,post(root+"/claims",selection,key,cookie)]);
+  expect(fresh.status(),await fresh.text()).toBe(200);expect(retry.status,JSON.stringify(retry.json)).toBe(200);
+  const claim=unwrapData<{id:string;proposal:{amount:string}}>(await fresh.json(),"claim");
+  expect(claim.proposal.amount).toBe("25.00");expect(unwrapData(retry.json,"retry")).toEqual(claim);
+  expect((await post(root+"/claims",{...selection,invoiceLineId:src.line_id+1},key,cookie)).status).toBe(409);
+  expect((await post(root+"/claims",selection,randomUUID(),cookie)).status).toBe(409);
+  expect((await post(`${root}/claims/${claim.id}/decision`,{kind:"validated"},randomUUID(),checkCookie)).status).toBe(403);
+  expect((await post(`${root}/claims/${claim.id}/decision`,{kind:"validated"},randomUUID(),cookie)).status).toBe(403);
+  const inbox=await get("/v2/action-inbox?state=active&pageSize=100",thirdCookie);expect(JSON.stringify(inbox.json)).toContain(`savings-claim:${claim.id}`);
+  const finance=await browser.newContext({viewport:page.viewportSize()??undefined});
+  try{
+   const fp=await finance.newPage();await loginAsSeededUser(fp,financeName,third);
+   await fp.goto("/operations/action-inbox");
+   await fp.getByTestId(`action-inbox-item-savings-claim:${claim.id}`).getByRole("link",{name:"Open work item"}).click();
+   const evidence=fp.getByRole("region",{name:"Claim evidence"});
+   await expect(evidence).toContainText("Why this number?");
+   await evidence.getByRole("button",{name:"Validate claim"}).click();
+   await expect(evidence).toContainText("FINANCE VALIDATED");
+  }finally{await finance.close();}
+  await page.reload();
+  await expect(claimPanel).toContainText("validated realized 25.00");
+  const freezeResponse=page.waitForResponse(r=>r.request().method()==="POST"&&new URL(r.url()).pathname==="/api"+root+"/runs");
+  await claimPanel.getByRole("button",{name:"Freeze ZAR CSV"}).click();
+  const frozen=await freezeResponse;expect(frozen.status(),await frozen.text()).toBe(200);
+  const manifest=unwrapData<{observationId:string;jobId:number;amount:string;rowCount:number}>(await frozen.json(),"frozen");
+  await expect(claimPanel.getByRole("region",{name:"Saved savings observation"})).toContainText("frozen total 25.00 ZAR");
+  expect(manifest.amount).toBe("25.00");expect(manifest.rowCount).toBe(1);
+  expect((await get(root+"/runs/"+manifest.observationId,cookie)).status).toBe(200);
+  await expect.poll(async()=>{const j=(await pool.query("SELECT status,last_error FROM export_jobs WHERE organization_id=1 AND id=$1",[manifest.jobId])).rows[0];if(j?.status==="failed")throw new Error(j.last_error);return j?.status;},{timeout:30000}).toBe("succeeded");
+  const token=(await pool.query("SELECT download_token FROM export_jobs WHERE organization_id=1 AND id=$1",[manifest.jobId])).rows[0].download_token;
+  const dl=await page.request.get(`/api/export/download/${manifest.jobId}?token=${token}`);
+  expect(dl.status()).toBe(200);expect(gunzipSync(await dl.body()).toString()).toContain("25.00");
+  const receiptId=unwrapData<{id:number}>(receipt.json,"receipt").id;
+  expect((await post(`${root}/claims/${claim.id}/decision`,{kind:"reversed",reason},randomUUID(),thirdCookie)).status).toBe(409);
+  const reversed=await post(`/v2/procurement/receipts/${receiptId}/reverse`,{reason},randomUUID(),cookie);
+  expect([200,201],JSON.stringify(reversed.json)).toContain(reversed.status);
+  const correction=await post(`${root}/claims/${claim.id}/decision`,{kind:"reversed",reason},randomUUID(),thirdCookie);
+  expect(correction.status,JSON.stringify(correction.json)).toBe(200);
+  const frozenAfter=await post(root+"/runs",{currency:"ZAR"},randomUUID(),cookie);
+  expect(frozenAfter.status,JSON.stringify(frozenAfter.json)).toBe(200);
+  expect(unwrapData(frozenAfter.json,"corrected snapshot")).toMatchObject({amount:"0.00",rowCount:2});
+  expect(unwrapData((await get(root+"/runs/"+manifest.observationId,cookie)).json,"original snapshot")).toMatchObject({manifest:{amount:"25.00",rowCount:1}});
+  await pool.query("UPDATE users SET warehouse_id=$2 WHERE id=$1",[admin,warehouse]);
+  try{expect((await page.request.get(`/api/export/download/${manifest.jobId}?token=${token}`)).status()).toBe(403);}
+  finally{await pool.query("UPDATE users SET warehouse_id=NULL WHERE id=$1",[admin]);}
+  // Synthetic persisted scale fixture: the preceding flow is the real positive
+  // match proof. These rows stress read/freeze/stream, not match eligibility.
+  const scaleInvoice=await submitted(5001,true);
+  const scale=(await pool.query(`INSERT INTO approval_history(organization_id,entity_type,entity_id,action,performed_by,level,new_status)
+   VALUES(1,'invoice',$1,'approved',$2,1,'APPROVED') RETURNING id`,[scaleInvoice,checker])).rows[0].id;
+  const proof=(await pool.query(`INSERT INTO procurement_invoice_approval_evidence(organization_id,invoice_id,approval_history_id,actor_user_id,
+    source_revision,command_key,source_hash,source_evidence,coverage_state,exclusions)
+    VALUES(1,$1,$2,$3,1,$4,repeat('a',64),'{}','unverified','[]') RETURNING id`,[scaleInvoice,scale,checker,randomUUID()])).rows[0].id;
+  await pool.query(`WITH synthetic AS (
+   INSERT INTO procurement_savings_claims(organization_id,invoice_id,invoice_line_id,approval_id,baseline_id,claimant_id,
+    invoice_creator_id,invoice_approver_id,source_hash,amount,currency_code,proposal,approved_at,case_policy_id)
+   SELECT 1,$1,x.id,$2,s.baseline_id,$3,$3,$4,repeat('a',64),0.03,'USD',
+     jsonb_set(s.proposal,'{reportingCurrency}','"USD"'::jsonb),clock_timestamp(),s.case_policy_id
+   FROM invoice_items x CROSS JOIN procurement_savings_claims s WHERE x.invoice_id=$1 AND s.organization_id=1 AND s.id=$5 RETURNING id
+  ) INSERT INTO procurement_savings_claim_decisions(organization_id,claim_id,kind,actor_id)
+   SELECT 1,id,'validated',$6 FROM synthetic`,[scaleInvoice,proof,admin,checker,claim.id,third]);
+  const scaleRun=await post(root+"/runs",{currency:"USD"},randomUUID(),cookie);
+  expect(scaleRun.status,JSON.stringify(scaleRun.json)).toBe(200);
+  const large=unwrapData<typeof manifest>(scaleRun.json,"large snapshot");
+  expect(large).toMatchObject({rowCount:5001,amount:"150.03"});
+  const last=await get(`${root}/runs/${large.observationId}?page=51&pageSize=100`,cookie);
+  expect(unwrapData<{items:unknown[];total:number}>(last.json,"last saved page")).toMatchObject({total:5001,items:[expect.objectContaining({ordinal:5001})]});
+  await expect.poll(async()=>{const j=(await pool.query("SELECT status,last_error FROM export_jobs WHERE organization_id=1 AND id=$1",[large.jobId])).rows[0];if(j?.status==="failed")throw new Error(j.last_error);return j?.status;},{timeout:40000}).toBe("succeeded");
+  const largeToken=(await pool.query("SELECT download_token FROM export_jobs WHERE organization_id=1 AND id=$1",[large.jobId])).rows[0].download_token;
+  const largeDownload=await page.request.get(`/api/export/download/${large.jobId}?token=${largeToken}`);
+  expect(largeDownload.status()).toBe(200);
+  expect(gunzipSync(await largeDownload.body()).toString().trimEnd().split("\r\n")).toHaveLength(5002);
+ }finally{
+  await pool.query("UPDATE app_settings SET currency_code=$1 WHERE organization_id=1",[original]);
+  if(oldPhase)await pool.query("UPDATE procurement_feature_settings SET phase2_enabled=$1 WHERE organization_id=1",[oldPhase.phase2_enabled]);
+  else await pool.query("DELETE FROM procurement_feature_settings WHERE organization_id=1");
+ }
+});
 test("draft transcription binds exact reconciled facts to the original invoice without granting eligibility",async({page})=>{
  const id=await submitted(1,true),url=`/v2/ap/invoices/${id}/savings-facts`;
  const invoice=(await pool.query("SELECT governance_revision FROM invoices WHERE organization_id=1 AND id=$1",[id])).rows[0];
