@@ -5,6 +5,7 @@ import { fulfillInventoryItemRequest } from "../inventory/item-request-service";
 import { governanceEnabled } from "../rbac/governance-context";
 import { governSupplierBank } from "./governed-supplier-bank";
 import { governPaymentRiskPolicy, isPaymentRiskPolicyRequest } from "./governed-payment-risk-policy";
+import { governSavingsBaseline,isSavingsBaselineRequest,savingsAccess,canReadSavings } from "./governed-savings-baseline";
 import {
   createMdmDomainRecord,
   isMdmDomain,
@@ -148,6 +149,7 @@ export async function approveMdmChangeRequest(input: {
 }) {
   const row = await findChangeRequest(input.organizationId, input.id);
   if (!row) return null;
+  if(await isSavingsBaselineRequest(input.organizationId,row))return governSavingsBaseline(input,"approve");
   if(row.domain==='exchange-rates') return approveReportingFx(input);
   if(row.domain==='supplier-documents') return approveSupplierCompliance(input);
   if(['supplier-bank-accounts','supplier-banks'].includes(String(row.domain))&&await governanceEnabled(input.organizationId,'payment_risk')) return governSupplierBank(input,'approve');
@@ -198,6 +200,7 @@ export async function rejectMdmChangeRequest(input: {
 }) {
   const existing = await findChangeRequest(input.organizationId, input.id);
   if (!existing) return null;
+  if(await isSavingsBaselineRequest(input.organizationId,existing))return governSavingsBaseline(input,"reject");
   const result = await pool.query<Record<string, unknown>>(
     `
       UPDATE mdm_change_requests
@@ -241,6 +244,7 @@ export async function applyMdmChangeRequest(input: {
 }) {
   const row = await findChangeRequest(input.organizationId, input.id);
   if (!row) return null;
+  if(await isSavingsBaselineRequest(input.organizationId,row))return governSavingsBaseline(input,"apply");
   if(['supplier-bank-accounts','supplier-banks'].includes(String(row.domain))&&await governanceEnabled(input.organizationId,'payment_risk')) return governSupplierBank(input,'apply');
   if(await governanceEnabled(input.organizationId,'payment_risk')&&await isPaymentRiskPolicyRequest(input.organizationId,row)) return governPaymentRiskPolicy(input,'apply');
   if(row.domain==='exchange-rates') return applyReportingFx(input);
@@ -369,8 +373,14 @@ export async function addMdmChangeRequestComment(input: {
 }
 
 export async function getMdmChangeRequest(organizationId: number, id: number) {
+  const meta=(await pool.query("SELECT domain,entity_id,jsonb_build_object('policyType',proposed_patch->'policyType','policy_type',proposed_patch->'policy_type') proposed_patch FROM mdm_change_requests WHERE organization_id=$1 AND id=$2",[organizationId,id])).rows[0];
+  if(!meta)return null;
+  if(await isSavingsBaselineRequest(organizationId,meta)){const c=await pool.connect();try{await savingsAccess(c,organizationId);}finally{c.release();}}
   const row = await findChangeRequest(organizationId, id);
   if (!row) return null;
+  // Recheck after the full read as well: a concurrent proposal edit must not
+  // evade the metadata-only classification above.
+  if(await isSavingsBaselineRequest(organizationId,row)){const c=await pool.connect();try{await savingsAccess(c,organizationId);}finally{c.release();}}
   const [steps, comments] = await Promise.all([
     pool.query<Record<string, unknown>>(
       `
@@ -399,16 +409,20 @@ export async function getMdmChangeRequest(organizationId: number, id: number) {
 }
 
 export async function listMdmChangeRequests(organizationId: number, canReviewCompliance = false) {
+  const c=await pool.connect();let savings=false;try{savings=await canReadSavings(c,organizationId);}finally{c.release();}
   const result = await pool.query<Record<string, unknown>>(
     `
       SELECT *
       FROM mdm_change_requests
       WHERE organization_id = $1
         AND ($2::boolean OR domain NOT IN ('supplier-documents','supplier-compliance-documents'))
+        AND ($3::boolean OR NOT(domain='procurement-policies' AND (
+          coalesce(proposed_patch->>'policyType',proposed_patch->>'policy_type','')='savings_baseline'
+          OR EXISTS(SELECT 1 FROM mdm_procurement_policies p WHERE p.organization_id=$1 AND p.id=mdm_change_requests.entity_id AND p.policy_type='savings_baseline'))))
       ORDER BY created_at DESC
       LIMIT 100
     `,
-    [organizationId, canReviewCompliance],
+    [organizationId, canReviewCompliance,savings],
   );
   return result.rows.map(rowToCamel);
 }

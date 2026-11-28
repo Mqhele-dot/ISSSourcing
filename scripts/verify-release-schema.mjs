@@ -6,6 +6,10 @@ const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }
 await client.connect();
 try {
   const requirements = [
+    ["procurement_invoice_approval_evidence","source_hash","savings_invoice_evidence_immutable"],
+    ["procurement_invoice_document_facts","invoice_hash","savings_invoice_document_facts_immutable"],
+    ["procurement_savings_baseline_approvals","source_evidence","savings_baseline_approval_immutable"],
+    ["procurement_savings_baseline_revisions","unit_price","savings_baseline_revision_immutable"],
     ["sod_conflict_rules","enforcement_mode","immutable_governance_evidence"],
     ["invoices","governance_revision","invoice_governance_revision"],
     ["invoice_items","invoice_id","governed_invoice_line_guard"],
@@ -53,6 +57,10 @@ try {
     }
   }
   for (const [table, types] of [
+    ["procurement_invoice_approval_evidence",["p","u","f","c"]],
+    ["procurement_invoice_document_facts",["p","f","c"]],
+    ["procurement_savings_baseline_approvals",["p","u","f","c"]],
+    ["procurement_savings_baseline_revisions",["p","u","f","c"]],
     ["supplier_export_publications",["p","f","c"]],
     ["contract_obligation_versions",["p","f","c","u"]],
     ["purchase_budget_policy_evidence",["p","f","c"]],

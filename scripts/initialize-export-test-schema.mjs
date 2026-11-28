@@ -11,6 +11,9 @@ try {
   if (identity.rows[0]?.name !== expected) throw new Error("Export schema database identity does not match the test target.");
   const { initializeExportCenterData } = await import("../server/modules/exports/export-center-ddl.ts");
   await initializeExportCenterData();
+  const {mdmGovernanceDdl}=await import("../server/modules/master-data/mdm-governance-ddl.ts");
+  await pool.query(mdmGovernanceDdl);
+  console.log("Canonical Master Data review schema initialized without fixtures.");
   console.log("Test-owned Export Center schema prerequisites initialized without fixtures.");
 } finally {
   await pool.end();

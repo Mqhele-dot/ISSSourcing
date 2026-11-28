@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 
 const service = readFileSync("server/modules/master-data/mdm-change-request-service.ts", "utf8");
 const routes = readFileSync("server/modules/master-data/register-master-data-routes.ts", "utf8");
-const initDb = readFileSync("server/init-db.ts", "utf8");
+const initDb = readFileSync("server/init-db.ts", "utf8")+readFileSync("server/modules/master-data/mdm-governance-ddl.ts","utf8");
+if(!initDb.includes("${mdmGovernanceDdl}"))throw new Error("Canonical Master Data governance DDL must remain wired into bootstrap");
 
 function assertIncludes(text, needle, label) {
   if (!text.includes(needle)) throw new Error(`${label} missing: ${needle}`);

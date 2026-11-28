@@ -8,7 +8,7 @@ The approved sequence is fixed. Fixes and reruns belong to their originating bui
 | 2 | Contract Obligations and Maverick Spend | Complete on disposable acceptance: 30/30 desktop and 30/30 at 390px, plus same-candidate production smoke. Business activation and clean-checkout sign-off remain separate. |
 | 3 | Smart Procurement Intake | COMPLETE ON DISPOSABLE ACCEPTANCE: 19/19 desktop, 19/19 at 390px and same-candidate production smoke. Business activation and clean-checkout sign-off remain separate. |
 | 4 | Segregation of Duties and Payment Risk | COMPLETE ON DISPOSABLE ACCEPTANCE: 23/23 desktop, 23/23 at 390px, 4/4 affected runtime regressions and same-candidate production smoke. Business activation and clean-checkout sign-off remain separate. |
-| 5 | Spend Cube and Savings Tracking | IN PROGRESS: first frozen Spend Cube slice passed 12/12 desktop, 12/12 at 390px, financial-store regression and same-candidate package smoke. Governed savings and full Build 5 acceptance remain pending. |
+| 5 | Spend Cube and Savings Tracking | IN PROGRESS: cube, baseline governance and prospective invoice-approval observation slices verified; latest affected gate 49/49 desktop, 49/49 at 390px and same-package smoke. Observations are explicitly ineligible for claims. Verified match/UOM/net evidence, claims/calculation/Finance validation, consumers/exports and full Build 5 acceptance remain pending; retained development-login transport instability is not claimed fixed. |
 | 6 | TCO and Should-Cost | Queued behind Build 5. |
 | 7 | AP Invoice Ingestion and Programme Closeout | Queued behind Build 6. Includes integrated verification, evidence and the hard stop. |
 

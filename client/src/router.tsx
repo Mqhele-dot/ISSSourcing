@@ -31,6 +31,7 @@ const CompanySetupPage = lazy(() => import("@/pages/company-setup-page"));
 const UserRolesPage = lazy(() => import("@/pages/user-roles"));
 const SegregationOfDutiesPage = lazy(() => import("@/pages/segregation-of-duties"));
 const SpendCubePage=lazy(()=>import("@/pages/spend-cube"));
+const ProcurementSavingsPage=lazy(()=>import("@/pages/procurement-savings"));
 const SubscriptionPage = lazy(() => import("@/pages/subscription"));
 const ReorderPage = lazy(() => import("@/pages/reorder"));
 const ActionInboxPage = lazy(() => import("@/pages/action-inbox"));
@@ -153,6 +154,7 @@ export function AppRouter() {
 
         <ProtectedRoute path={APP_ROUTES.analytics.overview} component={AnalyticsWorkspacePage} />
         <ProtectedRoute path="/analytics/spend-cube" component={SpendCubePage}/>
+        <ProtectedRoute path="/analytics/savings" component={ProcurementSavingsPage}/>
         <ProtectedRoute path={APP_ROUTES.analytics.inventory} component={ProductionInventoryAnalyticsPage} />
         <ProtectedRoute path={APP_ROUTES.analytics.procurement} component={AnalyticsWorkspacePage} />
         <ProtectedRoute path={APP_ROUTES.analytics.finance} component={ProductionFinanceAnalyticsPage} />

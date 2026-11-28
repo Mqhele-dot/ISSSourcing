@@ -18,7 +18,7 @@ function canonical(value:unknown):unknown {
   return value;
 }
 export const governanceHash=(value:unknown)=>createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
-export async function governanceEnabled(org:number,feature:"sod"|"payment_risk"|"spend_cube",database:Pick<PoolClient,"query">=pool){
+export async function governanceEnabled(org:number,feature:"sod"|"payment_risk"|"spend_cube"|"procurement_savings",database:Pick<PoolClient,"query">=pool){
   const r=await database.query("SELECT coalesce(feature_flags->>$2='true',false) enabled FROM organization_settings WHERE organization_id=$1",[org,feature]);
   return r.rows[0]?.enabled===true;
 }

@@ -5,7 +5,7 @@ type Invoice={status?:unknown;paidAmount?:unknown;dueAmount?:unknown};
 const money=["total","totalAmount","subtotal","tax","totalTax","discount","paidAmount","dueAmount"];
 const material=[...money,"currencyCode","supplierId","purchaseOrderId","items","issueDate","dueDate","paymentTermsId"];
 export async function guardInvoicePayload(org:number,data:Record<string,unknown>,existing?:Invoice){
- if(!await governanceEnabled(org,"payment_risk"))return false;
+ if(!await governanceEnabled(org,"payment_risk")&&!await governanceEnabled(org,"procurement_savings"))return false;
  if(["organizationId","organization_id","createdBy","created_by","approvedBy","approved_by","approvedAt","approved_at","governanceRevision","governance_revision"].some(k=>Object.hasOwn(data,k)))
   throw new GovernanceError("INVOICE_GOVERNED_FIELDS","Invoice ownership, maker and approval evidence are recorded by the server. Remove these fields; no changes were applied.",400);
  const status=String(existing?.status??"DRAFT").toUpperCase();
@@ -20,13 +20,13 @@ export async function guardInvoicePayload(org:number,data:Record<string,unknown>
  return true;
 }
 export async function requireDraftInvoice(org:number,invoiceId:number){
- if(!await governanceEnabled(org,"payment_risk"))return;
+ if(!await governanceEnabled(org,"payment_risk")&&!await governanceEnabled(org,"procurement_savings"))return;
  const invoice=(await pool.query("SELECT status::text FROM invoices WHERE organization_id=$1 AND id=$2",[org,invoiceId])).rows[0];
  if(!invoice)throw new GovernanceError("INVOICE_NOT_FOUND","Invoice unavailable in this organization.",404);
  if(invoice.status!=="DRAFT")throw new GovernanceError("INVOICE_GOVERNED_CORRECTION_REQUIRED","Only draft lines can be edited or removed. Use the existing governed invoice correction workflow for reviewed or posted evidence.");
 }
 export async function requireDraftInvoiceLine(org:number,itemId:number,targetInvoice?:number){
- if(!await governanceEnabled(org,"payment_risk"))return;
+ if(!await governanceEnabled(org,"payment_risk")&&!await governanceEnabled(org,"procurement_savings"))return;
  const line=(await pool.query("SELECT x.invoice_id FROM invoice_items x JOIN invoices i ON i.id=x.invoice_id WHERE i.organization_id=$1 AND x.id=$2",[org,itemId])).rows[0];
  if(!line)throw new GovernanceError("INVOICE_LINE_NOT_FOUND","Invoice line unavailable in this organization.",404);
  if(targetInvoice!==undefined&&targetInvoice!==line.invoice_id)throw new GovernanceError("INVOICE_LINE_IDENTITY_IMMUTABLE","An invoice line cannot be moved to another invoice. Add a new draft line instead.");

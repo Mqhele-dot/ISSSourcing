@@ -34,3 +34,8 @@ export const purchaseOrderBudgetProvenanceMigrations = Object.freeze(["202611170
 export const agreementReleaseEvidenceMigrations = Object.freeze(["20261112090000_agreement_release_policy_evidence.sql"]);
 // Build 4 is a separate business approval and activation boundary.
 export const procurementGovernanceMigrations = Object.freeze(["20261117140000_procurement_sod_payment_risk.sql"]);
+// Build 5 savings evidence requires separate business installation approval.
+export const procurementSavingsMigrations = Object.freeze(["20261122180000_procurement_savings_baselines.sql"]);
+// Prospective AP approval proof is a separate business approval boundary.
+export const savingsInvoiceEvidenceMigrations = Object.freeze(["20261124180000_savings_invoice_approval_evidence.sql"]);
+export const savingsInvoiceDocumentFactsMigrations = Object.freeze(["20261127120000_savings_invoice_document_facts.sql"]);

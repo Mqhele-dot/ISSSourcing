@@ -6,6 +6,8 @@ import { storage } from "../../storage";
 import { emitNotificationToRoles } from "../../services/notification-emitter";
 import { getApprovalSuggestions } from "../../approval-suggestions";
 import { enforceApprovalPolicy } from "./ap-approval-policy";
+import {drizzle} from "drizzle-orm/node-postgres";
+import {approveInvoiceWithSavingsProof} from "./savings-invoice-approval";
 import { governanceEnabled } from "../rbac/governance-context";
 import {guardInvoicePayload,requireDraftInvoice,requireDraftInvoiceLine} from "./governed-invoice-payload";
 import { createGovernedPaymentBatch,governedPaymentAction } from "./governed-payment-command";
@@ -220,8 +222,8 @@ async function emitApDomainEvent(input: {
   aggregateId: string;
   eventType: string;
   payload: Record<string, unknown>;
-}) {
-  await db.execute(sql`
+},database:Pick<typeof db,"execute">=db) {
+  await database.execute(sql`
     INSERT INTO event_outbox (organization_id, aggregate_type, aggregate_id, event_type, event_version, payload)
     VALUES (${input.organizationId}, ${input.aggregateType}, ${input.aggregateId}, ${input.eventType}, 1, ${JSON.stringify(input.payload)}::jsonb)
   `);
@@ -234,11 +236,11 @@ async function postInvoiceApprovedSubledger(input: {
   supplierId: number | null;
   amount: number;
   currency: string;
-}) {
+},database:Pick<typeof db,"execute">=db) {
   const amount = Number(input.amount.toFixed(2));
   if (!Number.isFinite(amount) || amount <= 0) return;
   const sourceId = String(input.invoiceId);
-  const eventRows = await db.execute(sql`
+  const eventRows = await database.execute(sql`
     INSERT INTO subledger_events (organization_id, source_type, source_id, event_type, currency, amount, payload)
     VALUES (
       ${input.organizationId},
@@ -256,7 +258,7 @@ async function postInvoiceApprovedSubledger(input: {
   const subledgerEventId = Number((eventRows.rows[0] as { id?: unknown } | undefined)?.id);
   if (!Number.isFinite(subledgerEventId)) return;
   const batchKey = `AP-INV-${input.invoiceId}`;
-  const batchRows = await db.execute(sql`
+  const batchRows = await database.execute(sql`
     INSERT INTO journal_batches (organization_id, batch_key, status)
     VALUES (${input.organizationId}, ${batchKey}, 'posted')
     ON CONFLICT (organization_id, batch_key)
@@ -265,21 +267,21 @@ async function postInvoiceApprovedSubledger(input: {
   `);
   const batchId = Number((batchRows.rows[0] as { id?: unknown } | undefined)?.id);
   if (!Number.isFinite(batchId)) return;
-  const existingEntry = await db.execute(sql`
+  const existingEntry = await database.execute(sql`
     SELECT id FROM journal_entries
     WHERE organization_id = ${input.organizationId}
       AND subledger_event_id = ${subledgerEventId}
     LIMIT 1
   `);
   if (existingEntry.rows.length > 0) return;
-  const entryRows = await db.execute(sql`
+  const entryRows = await database.execute(sql`
     INSERT INTO journal_entries (organization_id, batch_id, subledger_event_id, entry_number, description)
     VALUES (${input.organizationId}, ${batchId}, ${subledgerEventId}, ${`JE-AP-${input.invoiceId}`}, ${`AP invoice approved: ${input.invoiceNumber}`})
     RETURNING id
   `);
   const entryId = Number((entryRows.rows[0] as { id?: unknown } | undefined)?.id);
   if (!Number.isFinite(entryId)) return;
-  await db.execute(sql`
+  await database.execute(sql`
     INSERT INTO journal_lines (journal_entry_id, line_no, account_code, dr_amount, cr_amount)
     VALUES
       (${entryId}, 1, 'AP_EXPENSE_CLEARING', ${amount}, 0),
@@ -776,6 +778,12 @@ export async function approveInvoice(
   context: ApprovalActionContext = { actorRole: "" },
 ) {
   const orgId = getActiveOrganizationId();
+  if(await governanceEnabled(orgId,"procurement_savings"))return approveInvoiceWithSavingsProof(invoiceId,userId,{idempotencyKey:context.idempotencyKey,comment:comment??context.overrideReason},async(c,invoice)=>{
+    const database=drizzle(c);
+    await emitApDomainEvent({organizationId:orgId,aggregateType:"invoice",aggregateId:String(invoice.id),eventType:"ap_invoice.approved",payload:{invoiceId:invoice.id,invoiceNumber:invoice.invoiceNumber,supplierId:invoice.supplierId,amount:invoice.total,approvedBy:userId}},database);
+    // Preserve the existing AP subledger hook on the same client; do not add a second ledger.
+    await postInvoiceApprovedSubledger({organizationId:orgId,invoiceId:invoice.id,invoiceNumber:invoice.invoiceNumber,supplierId:invoice.supplierId??null,amount:toNumber(invoice.total,0),currency:invoice.currencyCode!},database);
+  });
   const existing = await storage.getInvoice(invoiceId);
   if (!existing) return undefined;
   if (String(existing.status) !== "PENDING_APPROVAL") {

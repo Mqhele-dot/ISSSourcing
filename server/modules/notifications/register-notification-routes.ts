@@ -10,6 +10,7 @@ import { z } from "zod";
 import { storage } from "../../storage";
 import type { PoolClient } from "pg";
 import { DocumentAccessError, documentAccess } from "../documents/document-access";
+import {canReadSavings} from "../master-data/governed-savings-baseline";
 
 const notificationPreferencesPatch = z.object({
   emailEnabled: z.boolean().optional(),
@@ -43,6 +44,7 @@ export function registerNotificationRoutes(app: Express, auth: AuthBundle): void
       ...(await has("suppliers") ? ["supplier"] : []),
       ...((await has("custom_roles","manage"))||(await has("custom_roles","admin"))?["sod_conflict","sod_exception"]:[]),
       ...((await has("payments"))&&(await has("finance"))&&(await has("invoices"))&&(await has("suppliers"))?["payment_risk"]:[]),
+      ...((await has("finance"))&&(await has("invoices"))&&(await has("reports"))&&(await has("master_data"))&&(await has("inventory"))&&(await has("documents"))&&(await has("suppliers"))&&(await has("purchases"))?["invoice_approval"]:[]),
     ];
   };
 
@@ -63,10 +65,12 @@ export function registerNotificationRoutes(app: Express, auth: AuthBundle): void
       await client.query("SET LOCAL statement_timeout='5s'");
       const {rows:[schema]}=await client.query(`SELECT to_regclass('public.diagnostic_persistent_findings') IS NOT NULL AS diagnostics,
         to_regclass('public.contract_obligation_versions') IS NOT NULL AS obligations,
-        to_regclass('public.sod_conflict_findings') IS NOT NULL AS sod,to_regclass('public.payment_risk_assessments') IS NOT NULL AS risk`);
+        to_regclass('public.sod_conflict_findings') IS NOT NULL AS sod,to_regclass('public.payment_risk_assessments') IS NOT NULL AS risk,
+        to_regclass('public.procurement_savings_baseline_revisions') IS NOT NULL AS savings`);
       const canReadSod=schema.sod&&(entityTypes===null||entityTypes.includes("sod_conflict"));
       const canReadPaymentRisk=schema.risk&&(entityTypes===null||entityTypes.includes("payment_risk"));
       const diagnosticStorage=schema.diagnostics===true;
+      const canReviewSavings=schema.savings&&await canReadSavings(client,org);
       let canReadObligations=false;
       if(schema.obligations && (entityTypes===null || entityTypes.includes("contract"))) {
         try { canReadObligations=await (await documentAccess(client,getTenantContext(),false)).can("purchases"); }
@@ -137,7 +141,14 @@ export function registerNotificationRoutes(app: Express, auth: AuthBundle): void
          CASE WHEN b.status IN ('RELEASED','CANCELLED') OR a.status='APPROVED_RISK' THEN 'completed' ELSE 'open' END
         FROM payment_risk_assessments a JOIN ap_payment_batches b ON b.id=a.batch_id AND b.organization_id=a.organization_id
         WHERE a.organization_id=$1 AND build4_enabled($1,'payment_risk') AND (a.risk_level IN ('HIGH','CRITICAL') OR a.status='STALE')
-        AND NOT EXISTS(SELECT 1 FROM payment_risk_assessments n WHERE n.organization_id=a.organization_id AND n.batch_id=a.batch_id AND n.version>a.version)` :""})`;
+         AND NOT EXISTS(SELECT 1 FROM payment_risk_assessments n WHERE n.organization_id=a.organization_id AND n.batch_id=a.batch_id AND n.version>a.version)` :""}
+        ${canReviewSavings?`UNION ALL SELECT 'savings-baseline:'||r.id,'Savings baseline needs Finance review',
+         'Verify the original document, unit cost and dates. Approval is independent and does not record savings.',
+         'savings_baseline','savings_baseline',r.id,('/analytics/savings?requestId='||r.id),'normal',NULL::timestamp,NULL::timestamp,NULL::timestamp,
+         coalesce(r.decided_at,r.created_at)::timestamp,1,NULL::text,CASE WHEN r.status IN ('applied','rejected') THEN 'completed' ELSE 'open' END
+         FROM mdm_change_requests r WHERE r.organization_id=$1 AND r.domain='procurement-policies'
+         AND coalesce(r.proposed_patch->>'policyType',r.proposed_patch->>'policy_type')='savings_baseline'
+         AND EXISTS(SELECT 1 FROM organization_settings s WHERE s.organization_id=$1 AND s.feature_flags->>'procurement_savings'='true')`:""})`;
       const filter = state === "all" ? "" : ` WHERE state ${state === "active" ? "=" : "<>"} 'open'`;
       const params = [org, userId, entityTypes, canReadInventory];
       const count = await client.query(`${base} SELECT count(*)::int AS total FROM inbox${filter}`, params);

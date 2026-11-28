@@ -128,12 +128,13 @@ export function useApWorkspaceMutations(toast: {
   });
 
   const approveInvoiceMutation = useMutation({
-    mutationFn: (invoiceId: number) => requestJson("POST", `/api/ap/invoices/${invoiceId}/approve`, {}),
-    onSuccess: async () => {
+    mutationFn: (invoiceId: number) => requestJson<{status:string;savingsSourceEvidence?:{state:string}|null}>("POST", `/api/ap/invoices/${invoiceId}/approve`, {},{headers:{"Idempotency-Key":batchKey({invoiceApproval:invoiceId})}}),
+    onSuccess: async (result,invoiceId) => {
+      batchKeys.current.delete(JSON.stringify({invoiceApproval:invoiceId}));
       await invalidateAfterInvoiceLifecycle();
       showToast({
-        title: "Invoice approved",
-        description: "The invoice is now ready for payment batching.",
+        title: result.status==="APPROVED"?"Invoice approved":"Approval step recorded",
+        description: result.status!=="APPROVED"?"Further independent approval is required.":result.savingsSourceEvidence?"Approval source facts were captured. Savings eligibility still needs verification.":"The invoice is now ready for payment batching.",
       });
     },
     onError: (e) =>

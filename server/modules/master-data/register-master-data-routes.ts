@@ -557,6 +557,7 @@ export function registerMasterDataRoutes(app: Express, auth: AuthBundle): void {
       if (complianceDomain(String((change as { domain?: unknown }).domain ?? "")) && !await canReviewCompliance()) return sendError(res, 404, "NOT_FOUND", "MDM change request not found");
       return sendOk(res, change);
     } catch (error) {
+      const structured=sendMdmApprovalError(res,error);if(structured)return structured;
       console.error("Error fetching MDM change request:", error);
       return sendError(res, 500, "MDM_CHANGE_REQUEST_GET_FAILED", "Failed to fetch MDM change request");
     }

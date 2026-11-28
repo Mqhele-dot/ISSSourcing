@@ -18,6 +18,7 @@ export function parseInvoiceFilters(req: Request) {
 export function parseApprovalContext(req: Request, actorRole: string) {
   return {
     actorRole,
+    idempotencyKey:req.get("Idempotency-Key"),
     overrideExplicit: Boolean(req.body?.adminOverride),
     overrideReason: typeof req.body?.overrideReason === "string" ? req.body.overrideReason : undefined,
     comment: typeof req.body?.comment === "string" ? req.body.comment : undefined,
