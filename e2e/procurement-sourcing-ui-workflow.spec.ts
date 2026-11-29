@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { pool } from "../server/db";
 import { requireDisposableE2eDatabase } from "./wave7-helpers";
 import { readBrowserApi } from "./test-helpers";
+import { costCategories } from "../shared/sourcing-cost-model";
 
 let fixture: { eventId: number; draftId: number; cancelledId: number; title: string; supplierName: string };
 const userIds = new Map<string, number>();
@@ -41,7 +42,8 @@ test.beforeAll(async () => {
   const item = await pool.query<{ id: number }>("INSERT INTO inventory_items (organization_id, name, sku, quantity, price, supplier_id, unit_of_measure, taxable, status, updated_at) VALUES (1, $1, $2, 0, 200, $3, 'each', TRUE, 'active', NOW()) RETURNING id", [`E2E Sourcing Item ${suffix}`, `E2E-SRC-${suffix}`, supplier.rows[0].id]);
   const title = `E2E Controlled RFQ ${suffix}`;
   const event = await pool.query<{ id: number }>("INSERT INTO sourcing_events (organization_id, event_number, title, description, status, owner_user_id, reporting_currency_code, deadline, minimum_responses, competition_required, published_at, updated_at) VALUES (1, $1, $2, 'Browser supplier quote proof', 'OPEN', $3, 'ZAR', NOW() + INTERVAL '3 days', 1, TRUE, NOW(), NOW()) RETURNING id", [`E2E-RFQ-${suffix}`, title, admin.id]);
-  const line = await pool.query<{ id: number }>("INSERT INTO sourcing_event_lines (organization_id, event_id, line_number, item_id, description, quantity, target_unit_price, target_currency_code) VALUES (1, $1, 1, $2, 'Managed endpoint security service', 2, 200, 'ZAR') RETURNING id", [event.rows[0].id, item.rows[0].id]);
+  const unit=(await pool.query("INSERT INTO units_of_measure(organization_id,code,name,symbol,active) VALUES(1,$1,'Synthetic sourcing unit','ea',true) RETURNING id",[`COST-${suffix}`])).rows[0].id;
+  const line = await pool.query<{ id: number }>("INSERT INTO sourcing_event_lines (organization_id, event_id, line_number, item_id, description, quantity, target_unit_price, target_currency_code,unit_of_measure_id) VALUES (1, $1, 1, $2, 'Managed endpoint security service', 2, 200, 'ZAR',$3) RETURNING id", [event.rows[0].id, item.rows[0].id,unit]);
   await pool.query("INSERT INTO sourcing_evaluation_criteria (organization_id, event_id, name, criterion_type, weight, sort_order) VALUES (1, $1, 'Landed cost', 'commercial', 70, 0), (1, $1, 'Service delivery', 'delivery', 30, 1)", [event.rows[0].id]);
   await pool.query("INSERT INTO sourcing_invitations (organization_id, event_id, supplier_id, status, invited_by_user_id) VALUES (1, $1, $2, 'INVITED', $3)", [event.rows[0].id, supplier.rows[0].id, admin.id]);
   const hidden = await pool.query<{id:number;status:string}>(`INSERT INTO sourcing_events
@@ -92,6 +94,35 @@ test("supplier submits a structured quote and buyer sees it for evaluation", asy
   await page.getByLabel("Early-close reason").fill("All invited supplier responses are received and commercial evaluation must proceed.");
   await page.getByRole("button", { name: "Close for evaluation" }).click();
   await expect(page.getByTestId("sourcing-evaluation-award-panel")).toBeVisible({ timeout: 20_000 });
+  const costPath=`/api/sourcing/events/${fixture.eventId}/comparison/cost-models`;
+  const flags=(await pool.query("SELECT feature_flags FROM organization_settings WHERE organization_id=1")).rows[0].feature_flags;
+  await pool.query("UPDATE organization_settings SET feature_flags=coalesce(feature_flags,'{}')||'{\"sourcing_cost_models\":true}'::jsonb WHERE organization_id=1");
+  try{
+   await page.reload();
+   const panel=page.getByRole("region",{name:"Should-cost and ownership estimates"});
+   const lineId=(await pool.query(`SELECT l.id FROM supplier_quote_lines l JOIN supplier_quotes q ON q.id=l.quote_id AND q.organization_id=l.organization_id
+     WHERE q.organization_id=1 AND q.event_id=$1`,[fixture.eventId])).rows[0].id;
+   await panel.getByLabel("Submitted quote line").selectOption(String(lineId));
+   await panel.getByLabel("Assumptions").fill("Synthetic horizon and same-quantity landed comparison");
+   const values=["200","50","20","10","40","10","5","6","7"];
+   for(const [index,category] of costCategories.entries()){
+    await panel.getByLabel(`${category} amount`,{exact:true}).fill(values[index]);
+    await panel.getByLabel(`${category} source or zero rationale`,{exact:true}).fill("Synthetic cost benchmark");
+   }
+   const wait=page.waitForResponse(r=>new URL(r.url()).pathname===costPath&&r.request().method()==="POST");
+   await panel.getByRole("button",{name:"Save cost model revision"}).click();
+   const saved=await wait;expect(saved.status(),await saved.text()).toBe(200);
+   const result=(await saved.json()).data;
+   expect(result.evidence).toMatchObject({shouldCostAcquisition:"330",estimatedOwnership:"348",quoteLessShouldCost:"96",actualCharges:null});
+   const persisted=panel.locator("summary").filter({hasText:`Revision #${result.id}`});
+   await persisted.click();await expect(panel).toContainText("Actual charges: not measured.");
+   const token=await (await readBrowserApi(page,"/api/csrf-token")).json();
+   const replay=await page.request.post(costPath,{data:saved.request().postDataJSON(),headers:{
+    "X-CSRF-Token":token.data?.csrfToken??token.csrfToken,"Idempotency-Key":saved.request().headers()["idempotency-key"]}});
+   expect(replay.status()).toBe(200);expect((await replay.json()).data).toEqual(result);
+   await expect(pool.query("UPDATE sourcing_cost_model_revisions SET evidence='{}' WHERE organization_id=1 AND id=$1",[result.id])).rejects.toThrow();
+   expect((await pool.query("SELECT count(*)::int n FROM audit_logs WHERE organization_id=1 AND action='SOURCING_COST_MODEL_CAPTURED' AND resource_id=$1",[fixture.eventId])).rows[0].n).toBe(1);
+  }finally{await pool.query("UPDATE organization_settings SET feature_flags=$1::jsonb WHERE organization_id=1",[JSON.stringify(flags)]);}
   await page.getByLabel(/Landed cost/).fill("92");
   await page.getByLabel(/Service delivery/).fill("86");
   await page.getByRole("button", { name: "Save evaluation" }).click();

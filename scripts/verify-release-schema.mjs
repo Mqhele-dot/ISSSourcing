@@ -6,6 +6,7 @@ const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }
 await client.connect();
 try {
   const requirements = [
+    ["sourcing_cost_model_revisions","evidence_hash","sourcing_cost_model_revision_immutable"],
     ["procurement_invoice_approval_evidence","source_hash","savings_invoice_evidence_immutable"],
     ["procurement_invoice_document_facts","invoice_hash","savings_invoice_document_facts_immutable"],
     ["receipt_value_evidence","savings_unit_id","freeze_savings_receipt_unit"],

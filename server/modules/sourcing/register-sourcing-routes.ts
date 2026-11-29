@@ -7,6 +7,9 @@ import { appendAuditEventWithClient } from "../../services/audit-chain-service";
 import { sendError, sendOk } from "../../api-response";
 import { getActiveOrganizationId, getOptionalTenantContext } from "../../organization-context";
 import { getCanonicalReportingCurrencyCode } from "../../lib/org-reporting-money";
+import {costModelInput} from "@shared/sourcing-cost-model";
+import {GovernanceError,governanceRetry,governanceTransaction} from "../rbac/governance-context";
+import {costModelEnabled,saveSourcingCostModel} from "./cost-model-store";
 import {
   inventoryItems,
   purchaseRequisitionItems,
@@ -530,6 +533,39 @@ export function registerSourcingRoutes(
   app.get("/api/sourcing/events/:id/comparison", ...buyerRead, async (req, res) => {
     try { return sendOk(res, await getQuoteComparison(getActiveOrganizationId(), parseId(req.params.id))); }
     catch (error) { return handleSourcingError(res, error); }
+  });
+
+  const costModelRoot="/api/sourcing/events/:id/comparison/cost-models";
+  const costModelError=(res:Response,error:unknown)=>(error as {code?:string})?.code==="42P01"
+   ?sendError(res,409,"SOURCING_COST_SETUP_REQUIRED","Install the separately approved sourcing cost model migration first.")
+   :handleSourcingError(res,error);
+  app.get(costModelRoot,...buyerRead,async(req,res)=>{
+   try{
+    const org=getActiveOrganizationId(),event=parseId(req.params.id),query=z.object({
+      before:z.string().regex(/^[1-9][0-9]{0,17}$/).optional(),size:z.coerce.number().refine(n=>[25,50,100].includes(n)).default(25),
+    }).strict().parse(req.query);
+    const result=await governanceTransaction(async c=>{
+      if(!(await c.query("SELECT 1 FROM sourcing_events WHERE organization_id=$1 AND id=$2",[org,event])).rowCount)
+       throw new GovernanceError("SOURCING_EVENT_NOT_FOUND","Sourcing event unavailable.",404);
+      const rows=(await c.query(`SELECT id,actor_id,evidence,evidence_hash,created_at FROM sourcing_cost_model_revisions
+        WHERE organization_id=$1 AND event_id=$2 AND ($3::bigint IS NULL OR id<$3) ORDER BY id DESC LIMIT $4`,
+       [org,event,query.before??null,query.size+1])).rows;
+      const items=rows.slice(0,query.size);
+      return {items,next:rows.length>query.size?items.at(-1)?.id:null,enabled:await costModelEnabled(c,org)};
+    });
+    res.setHeader("Cache-Control","private, no-store");return sendOk(res,result);
+   }catch(error){return costModelError(res,error);}
+  });
+  app.post(costModelRoot,...buyerManage,async(req,res)=>{
+   try{
+    const who=actor(req,res),event=parseId(req.params.id),input=costModelInput.parse(req.body);
+    const result=await governanceTransaction(async c=>{
+     if(!await costModelEnabled(c,who.organizationId))throw new GovernanceError("SOURCING_COST_DISABLED","New cost estimates are not enabled for this organization.");
+     return governanceRetry(c,who.organizationId,who.userId,idempotencyKey(req),"SOURCING_COST_MODEL_CAPTURED",{event,input},
+      ()=>saveSourcingCostModel(c,who.organizationId,event,who.userId,input));
+    });
+    return sendOk(res,result);
+   }catch(error){return costModelError(res,error);}
   });
 
   app.post("/api/sourcing/events/:eventId/quotes/:quoteId/evaluation", ...buyerManage, async (req, res) => {

@@ -40,3 +40,4 @@ export const procurementSavingsMigrations = Object.freeze(["20261122180000_procu
 export const savingsInvoiceEvidenceMigrations = Object.freeze(["20261124180000_savings_invoice_approval_evidence.sql"]);
 export const savingsInvoiceDocumentFactsMigrations = Object.freeze(["20261127120000_savings_invoice_document_facts.sql"]);
 export const savingsClaimsMigrations = Object.freeze(["20261128100000_procurement_savings_claims.sql"]);
+export const sourcingCostModelMigrations = Object.freeze(["20261129100000_sourcing_cost_model_revisions.sql"]);

@@ -4,7 +4,9 @@
 
 Build 5 is complete on disposable acceptance: 52/52 desktop and 52/52 at 390px, and unchanged-package production smoke. See STATUS for the final candidate and artifacts. Historical and unsupported sources remain explicitly excluded. Business installation/activation and committed-candidate verification are separate. Do not add optional Savings work.
 
-Next executable action: inspect the existing sourcing quote comparison, landed-cost components and canonical FX evidence. Extend that comparison with reproducible versioned estimate inputs and provenance, keeping actual charges separate, then verify the affected sourcing workflows on disposable data. No Build 6 implementation was started in the Build 5 closeout.
+First slice: the existing sourcing comparison now captures replay-safe, immutable cost-model revisions for a compliant submitted quote line covering the full RFQ quantity and unit. It uses sourced exact-decimal acquisition and lifecycle components, explicitly separates actuals, and reuses approved reporting FX without a fallback. No quote, score or award is mutated; new capture is off by default.
+
+Next: bind component provenance to authorized source documents, connect separately classified actual charges from canonical PO/receipt/AP evidence, and finish comparison/coverage details, cross-tenant/revocation, concurrency/rollback and persisted scale tests before the full Build 6 gate. Never substitute an estimate for an actual, or add a charge already included in the acquisition basis. Focused commands: `npx.cmd --no-install tsx scripts/test-sourcing-cost-model.ts`; guarded runner `--full --built e2e/procurement-sourcing-ui-workflow.spec.ts` with normal login at desktop and 390px.
 
 ## Completed — Build 4: SoD and Payment Risk
 

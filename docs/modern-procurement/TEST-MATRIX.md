@@ -1,5 +1,9 @@
 # Test matrix
 
+## Build 6 — first should-cost and ownership estimate slice
+
+`scripts/test-sourcing-cost-model.ts` covers exact large amounts, signed variance, duplicate component denial, actual-charge payload denial, approved and unpublished FX, missing quote value and order-independent calculation. The focused guarded `e2e/procurement-sourcing-ui-workflow.spec.ts` passed 1/1 desktop and 1/1 at 390px: supplier quote → buyer closes RFQ → saves and reopens cost model → same-key retry and immutable/audited evidence → existing evaluation and award. This is not acceptance of actual-charge reporting, document-backed provenance or scale.
+
 ## Build 5 — connected savings claims
 
 The guarded invoice-source spec includes canonical receipt → AP match → invoice approval → hard-savings case and claim → independent Finance review → frozen observation → Export Center worker → download. Audit failure rolls back the claim and retry register; duplicate commands are denied; invoice creator/claimant and approver cannot validate; a real receipt reversal appends a compensating event without changing the older snapshot; warehouse-scoped access denies an already-issued download. Synthetic persisted scale verifies 5,001 claim events, 150.03 USD, bounded tail page and complete CSV. Final affected gate passed **52/52 desktop and 52/52 at 390px** with browser-driven case/claim, Inbox handoff and frozen export, plus unchanged-package production smoke. This does not certify unsupported services or reconstruct historical evidence. See STATUS for exact acceptance evidence.

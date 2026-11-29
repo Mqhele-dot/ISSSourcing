@@ -1,5 +1,11 @@
 # Programme status
 
+## Build 6 — first sourcing estimate slice, 29 November 2026
+
+The existing RFQ comparison now saves a sourced whole-line acquisition and ownership estimate with exact amounts, explicit horizon and unchanged quote data. Each immutable revision includes original quote scope and provenance, approved dated reporting FX when available, and an audit event. No unapproved FX substitute or actual charge is inferred. Capture is disabled by default and migration `20261129100000_sourcing_cost_model_revisions.sql` requires separate business approval.
+
+Exact arithmetic/FX tests, TypeScript, targeted lint, encoding, migration validation and security contracts passed. Focused guarded sourcing workflow passed **1/1 desktop and 1/1 at 390px** with no skips/flakes: quote → buyer estimate → immutable/retry-safe evidence → existing award. Same-package production smoke passed **19,498 ms / 120,000 ms**. Candidate HEAD `d6283b2f7eb21ba643e4256bc68de23e771c6663`, fingerprint `bed1d1ba1833cff1c2f8858725509d50ec22a22be549a12f29f5a19912a0590a`, package `build-b1098859-ddd8-4519-9a23-e99930e24f82.json`. See `build6-cost-model-focused.log`, `build6-cost-model-smoke.log` and `build6-cost-model-cleanup.log`; all three exact disposable databases and upload roots absent, lock clear and test port closed. No business change, activation or commit. Build 6 remains open: actual charges, document-backed provenance and the full affected release/scale gate remain pending.
+
 ## Build 5 — complete on disposable acceptance, 28 November 2026
 
 Added prospective receipt-unit capture to the canonical receipt observation; final invoice approval now checks current declared facts and exact goods coverage and binds allocated receipt IDs/quantities. Legacy or unproven sources remain excluded, including services lacking canonical acceptance. The hard-savings case, claim, independent Finance decision and reversal commands use existing governance access, audit and Action Inbox. Pending claims are not realized. Cases keep planning metrics separate. Frozen currency-scoped observations and ordered event rows drive the Savings evidence panel and Export Center CSV; generation checks the hash/count/total and publication and download recheck current access.
